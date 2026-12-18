@@ -6,6 +6,7 @@ import Testing
 private final class MetricsReaderSpy: MetricsReading, @unchecked Sendable {
     private let lock = NSLock()
     private var callCountByMetricID: [String: Int] = [:]
+    private(set) var cpuResetCount = 0
     private(set) var networkResetCount = 0
 
     func readCpuUsagePercent() -> Int? {
@@ -36,6 +37,12 @@ private final class MetricsReaderSpy: MetricsReading, @unchecked Sendable {
         record(metricID: networkMetricID)
 
         return NetworkThroughput(uploadBytesPerSecond: 50, downloadBytesPerSecond: 60)
+    }
+
+    func resetCpuBaseline() {
+        lock.lock()
+        cpuResetCount += 1
+        lock.unlock()
     }
 
     func resetNetworkBaseline() {
@@ -178,6 +185,7 @@ private final class SnapshotRecorder {
 
     #expect(metricsReader.callCount(metricID: cpuMetricID) == 1)
     #expect(metricsReader.callCount(metricID: gpuMetricID) == 1)
+    #expect(metricsReader.cpuResetCount == 1)
     #expect(await snapshotRecorder.snapshots.last?.cpuUsagePercent == nil)
     #expect(await snapshotRecorder.snapshots.last?.gpuUsagePercent == 20)
 }

@@ -46,6 +46,10 @@ public final class SystemMetricsReader {
         recordProbeResult(metricProbeID: .network, value: readRawNetworkThroughput(date: date))
     }
 
+    public func resetCpuBaseline() {
+        previousCpuTicks.removeAll(keepingCapacity: true)
+    }
+
     public func resetNetworkBaseline() {
         maybePreviousNetworkCounters = nil
         maybePreviousNetworkDate = nil
