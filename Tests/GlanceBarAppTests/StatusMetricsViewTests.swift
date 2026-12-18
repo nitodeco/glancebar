@@ -102,3 +102,19 @@ private final class TrackingStatusMetricsView: StatusMetricsView {
         NSRect(x: 36, y: 0, width: 36, height: 24)
     ])
 }
+
+@MainActor
+@Test func reservesAnIconWhenAllMetricsAreDisabled() throws {
+    let suiteName = "dev.nitodeco.glancebar.tests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer {
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+    defaults.set([String](), forKey: "enabledMetricIDs")
+    let store = AppConfigurationStore(userDefaults: defaults)
+
+    #expect(StatusMetricsView.preferredSize(configuration: store.load()).width == 24)
+
+    defaults.set([cpuMetricID], forKey: "enabledMetricIDs")
+    #expect(StatusMetricsView.preferredSize(configuration: store.load()).width == 36)
+}
