@@ -4,6 +4,16 @@ import Testing
 @testable import GlanceBarApp
 
 @MainActor
+@Test func networkUnitChangesInvalidateTheColumnEvenWhenDigitsMatch() {
+    let view = TrackingStatusMetricsView(frame: NSRect(x: 0, y: 0, width: 202, height: 24))
+    view.snapshot = MetricsSnapshot(networkUploadBytesPerSecond: 1_000)
+    view.invalidatedRects.removeAll()
+    view.snapshot = MetricsSnapshot(networkUploadBytesPerSecond: 1_000_000)
+
+    #expect(view.invalidatedRects == [NSRect(x: 144, y: 0, width: 58, height: 24)])
+}
+
+@MainActor
 @Test func unchangedVisibleMetricsDoNotRequestRedraws() {
     let view = TrackingStatusMetricsView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
     view.snapshot = MetricsSnapshot(cpuUsagePercent: 20, networkUploadBytesPerSecond: 10)
