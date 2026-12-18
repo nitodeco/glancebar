@@ -36,7 +36,7 @@ private final class ProbeSequence<Value> {
             },
             readNetworkCounters: {
                 networkReadCount += 1
-                return NetworkCounters(uploadBytes: 0, downloadBytes: 0)
+                return ["en0": InterfaceCounters(uploadBytes: 0, downloadBytes: 0)]
             }
         )
     )
@@ -50,8 +50,8 @@ private final class ProbeSequence<Value> {
 
 @Test func calculatesNetworkMeanFromElapsedCounterDelta() {
     let networkCounters = ProbeSequence([
-        NetworkCounters(uploadBytes: 1_000, downloadBytes: 2_000),
-        NetworkCounters(uploadBytes: 2_000, downloadBytes: 4_500)
+        ["en0": InterfaceCounters(uploadBytes: 1_000, downloadBytes: 2_000)],
+        ["en0": InterfaceCounters(uploadBytes: 2_000, downloadBytes: 4_500)]
     ])
     let reader = makeReader(readNetworkCounters: { networkCounters.next() })
 
@@ -62,10 +62,33 @@ private final class ProbeSequence<Value> {
     #expect(secondThroughput == NetworkThroughput(uploadBytesPerSecond: 100, downloadBytesPerSecond: 250))
 }
 
+@Test func tracksLargeCountersAcrossInterfaceChangesAndResets() {
+    let first = InterfaceCounters(uploadBytes: 4_200_000_000, downloadBytes: 200)
+    let second = InterfaceCounters(uploadBytes: 5_200_000_000, downloadBytes: 100)
+    let other = InterfaceCounters(uploadBytes: 80_000_000_000, downloadBytes: 500)
+    let samples = ProbeSequence([
+        ["en0": first],
+        ["en0": second, "en1": other],
+        ["en1": other],
+        ["en0": second]
+    ])
+    let reader = makeReader(readNetworkCounters: { samples.next() })
+    let start = Date()
+    _ = reader.readNetworkThroughput(date: start)
+
+    #expect(reader.readNetworkThroughput(date: start.addingTimeInterval(10)) ==
+        NetworkThroughput(uploadBytesPerSecond: 100_000_000, downloadBytesPerSecond: 0))
+
+    for elapsed in [20.0, 30.0] {
+        #expect(reader.readNetworkThroughput(date: start.addingTimeInterval(elapsed)) ==
+            NetworkThroughput(uploadBytesPerSecond: 0, downloadBytesPerSecond: 0))
+    }
+}
+
 @Test func resetsNetworkBaselineAfterDisable() {
     let networkCounters = ProbeSequence([
-        NetworkCounters(uploadBytes: 1_000, downloadBytes: 2_000),
-        NetworkCounters(uploadBytes: 5_000, downloadBytes: 8_000)
+        ["en0": InterfaceCounters(uploadBytes: 1_000, downloadBytes: 2_000)],
+        ["en0": InterfaceCounters(uploadBytes: 5_000, downloadBytes: 8_000)]
     ])
     let reader = makeReader(readNetworkCounters: { networkCounters.next() })
 
