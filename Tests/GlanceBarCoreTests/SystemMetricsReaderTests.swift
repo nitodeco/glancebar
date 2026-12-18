@@ -179,3 +179,17 @@ private func makeReader(
     #expect(mach_port_get_refs(mach_task_self_, hostPort, MACH_PORT_RIGHT_SEND, &finalSendRights) == KERN_SUCCESS)
     #expect(finalSendRights == initialSendRights)
 }
+
+@Test func countsSpeculativePagesOnlyOnceInFreeMemory() {
+    var stats = vm_statistics64()
+    #expect(getRamUsagePercent(stats: stats) == nil)
+
+    stats.active_count = 40
+    stats.wire_count = 10
+    stats.compressor_page_count = 10
+    stats.inactive_count = 20
+    stats.free_count = 20
+    stats.speculative_count = 15
+
+    #expect(getRamUsagePercent(stats: stats) == 60)
+}

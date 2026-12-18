@@ -267,14 +267,17 @@ private func readLiveRamUsagePercent() -> Int? {
         return nil
     }
 
+    return getRamUsagePercent(stats: stats)
+}
+
+func getRamUsagePercent(stats: vm_statistics64) -> Int? {
     let activePages = UInt64(stats.active_count)
     let wiredPages = UInt64(stats.wire_count)
     let compressedPages = UInt64(stats.compressor_page_count)
     let inactivePages = UInt64(stats.inactive_count)
     let freePages = UInt64(stats.free_count)
-    let speculativePages = UInt64(stats.speculative_count)
     let usedPages = activePages + wiredPages + compressedPages
-    let totalPages = usedPages + inactivePages + freePages + speculativePages
+    let totalPages = usedPages + inactivePages + freePages
 
     guard totalPages > 0 else {
         return nil
