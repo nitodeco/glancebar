@@ -13,10 +13,13 @@ private let networkValueWidth: CGFloat = 32
 private let networkUnitXOffset: CGFloat = 36
 
 private struct RenderedMetricColumn: Equatable {
-    let metricID: String
     let rect: NSRect
-    let values: [String]
-    let colors: [NSColor]
+    let content: Content
+
+    enum Content: Equatable {
+        case percentage(label: String, value: String, labelColor: NSColor, valueColor: NSColor)
+        case network(upload: ThroughputFormat?, download: ThroughputFormat?, uploadColor: NSColor, downloadColor: NSColor)
+    }
 }
 
 class StatusMetricsView: NSView {
@@ -87,7 +90,7 @@ class StatusMetricsView: NSView {
         super.draw(dirtyRect)
 
         for column in renderedColumns where needsToDraw(column.rect) {
-            drawMetric(metricID: column.metricID, x: column.rect.minX)
+            drawColumn(column)
         }
     }
 
@@ -99,7 +102,7 @@ class StatusMetricsView: NSView {
         for metricConfiguration in Self.getEnabledMetrics(configuration: configuration) {
             let metricID = metricConfiguration.id
             let columnRect = NSRect(x: metricX, y: 0, width: Self.getMetricWidth(metricID: metricID), height: 24)
-            let column = getRenderedColumn(metricID: metricID, rect: columnRect)
+            let column = getRenderedColumn(metric: metricConfiguration, rect: columnRect)
             updatedColumns.append(column)
 
             if !previousColumns.contains(column) {
@@ -118,19 +121,18 @@ class StatusMetricsView: NSView {
         renderedColumns = updatedColumns
     }
 
-    private func getRenderedColumn(metricID: String, rect: NSRect) -> RenderedMetricColumn {
+    private func getRenderedColumn(metric: MetricConfiguration, rect: NSRect) -> RenderedMetricColumn {
+        let metricID = metric.id
+
         if metricID == networkMetricID {
             return RenderedMetricColumn(
-                metricID: metricID,
                 rect: rect,
-                values: [
-                    snapshot.networkUploadBytesPerSecond.map { ByteFormatter.formatThroughput(bytesPerSecond: $0) } ?? "-",
-                    snapshot.networkDownloadBytesPerSecond.map { ByteFormatter.formatThroughput(bytesPerSecond: $0) } ?? "-"
-                ],
-                colors: [
-                    getDrawableColor(adaptiveColorsByRoleID[uploadColorKey] ?? configuration.uploadColor),
-                    getDrawableColor(adaptiveColorsByRoleID[downloadColorKey] ?? configuration.downloadColor)
-                ]
+                content: .network(
+                    upload: snapshot.networkUploadBytesPerSecond.map { ByteFormatter.formatThroughputParts(bytesPerSecond: $0) },
+                    download: snapshot.networkDownloadBytesPerSecond.map { ByteFormatter.formatThroughputParts(bytesPerSecond: $0) },
+                    uploadColor: getDrawableColor(adaptiveColorsByRoleID[uploadColorKey] ?? configuration.uploadColor),
+                    downloadColor: getDrawableColor(adaptiveColorsByRoleID[downloadColorKey] ?? configuration.downloadColor)
+                )
             )
         }
 
@@ -147,13 +149,13 @@ class StatusMetricsView: NSView {
         }
 
         return RenderedMetricColumn(
-            metricID: metricID,
             rect: rect,
-            values: [formatPercentage(maybePercent)],
-            colors: [
-                getDrawableColor(adaptiveColorsByRoleID[labelTextColorKey] ?? configuration.labelTextColor),
-                getDrawableColor(maybePercent.map(getValueColor) ?? adaptiveColorsByRoleID[baseTextColorKey] ?? configuration.baseTextColor)
-            ]
+            content: .percentage(
+                label: metric.shortLabel,
+                value: formatPercentage(maybePercent),
+                labelColor: getDrawableColor(adaptiveColorsByRoleID[labelTextColorKey] ?? configuration.labelTextColor),
+                valueColor: getDrawableColor(maybePercent.map(getValueColor) ?? adaptiveColorsByRoleID[baseTextColorKey] ?? configuration.baseTextColor)
+            )
         )
     }
 
@@ -175,121 +177,26 @@ class StatusMetricsView: NSView {
         return metricColumnWidth
     }
 
-    private func drawMetric(metricID: String, x: CGFloat) {
-        if metricID == cpuMetricID {
-            drawColumn(label: "CPU", percent: snapshot.cpuUsagePercent, x: x)
+    private func drawColumn(_ column: RenderedMetricColumn) {
+        let x = column.rect.minX
 
-            return
+        if case let .percentage(label, value, labelColor, valueColor) = column.content {
+            label.draw(at: NSPoint(x: x, y: labelY), withAttributes: [.font: labelFont, .foregroundColor: labelColor])
+            value.draw(at: NSPoint(x: x, y: valueY), withAttributes: [.font: valueFont, .foregroundColor: valueColor])
+        } else if case let .network(upload, download, uploadColor, downloadColor) = column.content {
+            drawNetworkRow(upload, x: x, y: labelY, color: uploadColor)
+            drawNetworkRow(download, x: x, y: valueY, color: downloadColor)
         }
-
-        if metricID == gpuMetricID {
-            drawColumn(label: "GPU", percent: snapshot.gpuUsagePercent, x: x)
-
-            return
-        }
-
-        if metricID == ramMetricID {
-            drawColumn(label: "RAM", percent: snapshot.ramUsagePercent, x: x)
-
-            return
-        }
-
-        if metricID == ssdMetricID {
-            drawColumn(label: "SSD", percent: snapshot.ssdUsagePercent, x: x)
-
-            return
-        }
-
-        drawNetwork(x: x)
     }
 
-    private func drawColumn(label: String, percent: Int?, x: CGFloat) {
-        let labelAttributes: [NSAttributedString.Key: Any] = [
-            .font: labelFont,
-            .foregroundColor: getDrawableColor(
-                adaptiveColorsByRoleID[labelTextColorKey] ?? configuration.labelTextColor
-            )
-        ]
-        let valueAttributes: [NSAttributedString.Key: Any] = [
-            .font: valueFont,
-            .foregroundColor: getDrawableColor(
-                percent.map(getValueColor)
-                    ?? adaptiveColorsByRoleID[baseTextColorKey]
-                    ?? configuration.baseTextColor
-            )
-        ]
-
-        label.draw(at: NSPoint(x: x, y: labelY), withAttributes: labelAttributes)
-        formatPercentage(percent).draw(at: NSPoint(x: x, y: valueY), withAttributes: valueAttributes)
-    }
-
-    private func drawNetwork(x: CGFloat) {
-        let valueAttributes: [NSAttributedString.Key: Any] = [
-            .font: networkFont,
-            .paragraphStyle: networkParagraphStyle
-        ]
-        let unitAttributes: [NSAttributedString.Key: Any] = [
-            .font: networkFont
-        ]
-        drawNetworkValue(
-            maybeBytesPerSecond: snapshot.networkUploadBytesPerSecond,
-            x: x,
-            y: labelY,
-            color: adaptiveColorsByRoleID[uploadColorKey] ?? configuration.uploadColor,
-            valueAttributes: valueAttributes,
-            unitAttributes: unitAttributes
-        )
-        drawNetworkValue(
-            maybeBytesPerSecond: snapshot.networkDownloadBytesPerSecond,
-            x: x,
-            y: valueY,
-            color: adaptiveColorsByRoleID[downloadColorKey] ?? configuration.downloadColor,
-            valueAttributes: valueAttributes,
-            unitAttributes: unitAttributes
-        )
-    }
-
-    private func drawNetworkValue(
-        maybeBytesPerSecond: UInt64?,
-        x: CGFloat,
-        y: CGFloat,
-        color: NSColor,
-        valueAttributes: [NSAttributedString.Key: Any],
-        unitAttributes: [NSAttributedString.Key: Any]
-    ) {
-        guard let bytesPerSecond = maybeBytesPerSecond else {
-            "-".draw(
-                in: NSRect(x: x, y: y, width: networkValueWidth, height: networkFontSize + 2),
-                withAttributes: valueAttributes.merging([.foregroundColor: getDrawableColor(color)]) { firstValue, _ in firstValue }
-            )
-            return
-        }
-
-        drawNetworkRow(
-            throughputFormat: ByteFormatter.formatThroughputParts(bytesPerSecond: bytesPerSecond),
-            x: x,
-            y: y,
-            color: color,
-            valueAttributes: valueAttributes,
-            unitAttributes: unitAttributes
-        )
-    }
-
-    private func drawNetworkRow(
-        throughputFormat: ThroughputFormat,
-        x: CGFloat,
-        y: CGFloat,
-        color: NSColor,
-        valueAttributes: [NSAttributedString.Key: Any],
-        unitAttributes: [NSAttributedString.Key: Any]
-    ) {
-        throughputFormat.value.draw(
+    private func drawNetworkRow(_ throughput: ThroughputFormat?, x: CGFloat, y: CGFloat, color: NSColor) {
+        (throughput?.value ?? "-").draw(
             in: NSRect(x: x, y: y, width: networkValueWidth, height: networkFontSize + 2),
-            withAttributes: valueAttributes.merging([.foregroundColor: getDrawableColor(color)]) { firstValue, _ in firstValue }
+            withAttributes: [.font: networkFont, .paragraphStyle: networkParagraphStyle, .foregroundColor: color]
         )
-        throughputFormat.unit.draw(
+        throughput?.unit.draw(
             at: NSPoint(x: x + networkUnitXOffset, y: y),
-            withAttributes: unitAttributes.merging([.foregroundColor: getDrawableColor(color)]) { firstValue, _ in firstValue }
+            withAttributes: [.font: networkFont, .foregroundColor: color]
         )
     }
 
