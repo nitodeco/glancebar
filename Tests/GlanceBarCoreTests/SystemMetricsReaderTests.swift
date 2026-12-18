@@ -62,6 +62,29 @@ private final class ProbeSequence<Value> {
     #expect(secondThroughput == NetworkThroughput(uploadBytesPerSecond: 100, downloadBytesPerSecond: 250))
 }
 
+@Test func tracksLargeCountersAcrossInterfaceChangesAndResets() {
+    let first = InterfaceCounters(uploadBytes: 4_200_000_000, downloadBytes: 200)
+    let second = InterfaceCounters(uploadBytes: 5_200_000_000, downloadBytes: 100)
+    let other = InterfaceCounters(uploadBytes: 80_000_000_000, downloadBytes: 500)
+    let samples = ProbeSequence([
+        ["en0": first],
+        ["en0": second, "en1": other],
+        ["en1": other],
+        ["en0": second]
+    ])
+    let reader = makeReader(readNetworkCounters: { samples.next() })
+    let start = Date()
+    _ = reader.readNetworkThroughput(date: start)
+
+    #expect(reader.readNetworkThroughput(date: start.addingTimeInterval(10)) ==
+        NetworkThroughput(uploadBytesPerSecond: 100_000_000, downloadBytesPerSecond: 0))
+
+    for elapsed in [20.0, 30.0] {
+        #expect(reader.readNetworkThroughput(date: start.addingTimeInterval(elapsed)) ==
+            NetworkThroughput(uploadBytesPerSecond: 0, downloadBytesPerSecond: 0))
+    }
+}
+
 @Test func resetsNetworkBaselineAfterDisable() {
     let networkCounters = ProbeSequence([
         ["en0": InterfaceCounters(uploadBytes: 1_000, downloadBytes: 2_000)],
@@ -178,27 +201,4 @@ private func makeReader(
     var finalSendRights: mach_port_urefs_t = 0
     #expect(mach_port_get_refs(mach_task_self_, hostPort, MACH_PORT_RIGHT_SEND, &finalSendRights) == KERN_SUCCESS)
     #expect(finalSendRights == initialSendRights)
-}
-
-@Test func tracksLargeCountersAcrossInterfaceChangesAndResets() {
-    let first = InterfaceCounters(uploadBytes: 4_200_000_000, downloadBytes: 200)
-    let second = InterfaceCounters(uploadBytes: 5_200_000_000, downloadBytes: 100)
-    let other = InterfaceCounters(uploadBytes: 80_000_000_000, downloadBytes: 500)
-    let samples = ProbeSequence([
-        ["en0": first],
-        ["en0": second, "en1": other],
-        ["en1": other],
-        ["en0": second]
-    ])
-    let reader = makeReader(readNetworkCounters: { samples.next() })
-    let start = Date()
-    _ = reader.readNetworkThroughput(date: start)
-
-    #expect(reader.readNetworkThroughput(date: start.addingTimeInterval(10)) ==
-        NetworkThroughput(uploadBytesPerSecond: 100_000_000, downloadBytesPerSecond: 0))
-
-    for elapsed in [20.0, 30.0] {
-        #expect(reader.readNetworkThroughput(date: start.addingTimeInterval(elapsed)) ==
-            NetworkThroughput(uploadBytesPerSecond: 0, downloadBytesPerSecond: 0))
-    }
 }
