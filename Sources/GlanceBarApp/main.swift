@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: .NSProcessInfoPowerStateDidChange,
             object: nil
         )
-        Task {
+        Task { [self] in
             await metricsPollingWorker.start(
                 configuration: makeMetricsPollingConfiguration(),
                 onSnapshot: { [weak self] snapshot in
@@ -278,27 +278,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func apply(configuration newConfiguration: AppConfiguration) {
-        let previousIsAutoTextContrastEnabled = configuration.isAutoTextContrastEnabled
-        let previousIsLaunchAtLoginEnabled = configuration.isLaunchAtLoginEnabled
+        let previousConfiguration = configuration
+        let previousPolling = makeMetricsPollingConfiguration()
         configuration = newConfiguration
         configurationStore.save(newConfiguration)
         metricsView.configuration = newConfiguration
-        updateStatusItemSize()
-        rebuildMenu()
-        settingsWindowController?.update(configuration: newConfiguration)
-        updateAdaptiveTextContrastIfNeeded(force: true)
 
-        if previousIsAutoTextContrastEnabled != newConfiguration.isAutoTextContrastEnabled {
-            adaptiveTextContrastSampler.reset()
-            updateAdaptiveTextContrastIfNeeded(force: true)
+        if previousConfiguration.enabledMetricIDs != newConfiguration.enabledMetricIDs {
+            updateStatusItemSize()
+            rebuildMenu()
         }
 
-        if previousIsLaunchAtLoginEnabled != newConfiguration.isLaunchAtLoginEnabled {
+        settingsWindowController?.update(configuration: newConfiguration)
+        updateAdaptiveTextContrastIfNeeded(
+            force: previousConfiguration.isAutoTextContrastEnabled != newConfiguration.isAutoTextContrastEnabled
+        )
+
+        if previousConfiguration.isLaunchAtLoginEnabled != newConfiguration.isLaunchAtLoginEnabled {
             syncLaunchAtLogin()
         }
 
-        Task {
-            await metricsPollingWorker.update(configuration: makeMetricsPollingConfiguration())
+        let polling = makeMetricsPollingConfiguration()
+
+        if polling != previousPolling {
+            Task {
+                await metricsPollingWorker.update(configuration: polling)
+            }
         }
     }
 }
