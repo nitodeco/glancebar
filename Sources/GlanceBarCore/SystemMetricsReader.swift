@@ -111,8 +111,22 @@ public final class SystemMetricsReader {
             return NetworkThroughput(uploadBytesPerSecond: 0, downloadBytesPerSecond: 0)
         }
 
-        let uploadDeltaBytes = counters.uploadBytes >= previousNetworkCounters.uploadBytes ? counters.uploadBytes - previousNetworkCounters.uploadBytes : 0
-        let downloadDeltaBytes = counters.downloadBytes >= previousNetworkCounters.downloadBytes ? counters.downloadBytes - previousNetworkCounters.downloadBytes : 0
+        var uploadDeltaBytes: UInt64 = 0
+        var downloadDeltaBytes: UInt64 = 0
+
+        for (name, sample) in counters {
+            guard let baseline = previousNetworkCounters[name] else {
+                continue
+            }
+
+            if sample.uploadBytes >= baseline.uploadBytes {
+                uploadDeltaBytes += sample.uploadBytes - baseline.uploadBytes
+            }
+
+            if sample.downloadBytes >= baseline.downloadBytes {
+                downloadDeltaBytes += sample.downloadBytes - baseline.downloadBytes
+            }
+        }
 
         return NetworkThroughput(
             uploadBytesPerSecond: getBytesPerSecond(deltaBytes: uploadDeltaBytes, intervalInSeconds: intervalInSeconds),
@@ -154,7 +168,9 @@ struct SystemMetricsProbe {
     let readNetworkCounters: () -> NetworkCounters?
 }
 
-struct NetworkCounters {
+typealias NetworkCounters = [String: InterfaceCounters]
+
+struct InterfaceCounters {
     let uploadBytes: UInt64
     let downloadBytes: UInt64
 }
@@ -356,39 +372,31 @@ private func readGpuUtilizationPercent(service: io_object_t) -> Int? {
 }
 
 private func readLiveNetworkCounters() -> NetworkCounters? {
-    var maybeInterfaces: UnsafeMutablePointer<ifaddrs>?
-    var uploadBytes: UInt64 = 0
-    var downloadBytes: UInt64 = 0
-    let activeInterfaceNames = getActiveNetworkInterfaceNames()
+    var counters = NetworkCounters()
 
-    guard getifaddrs(&maybeInterfaces) == 0, let interfaces = maybeInterfaces else {
-        return nil
-    }
+    for name in getActiveNetworkInterfaceNames() {
+        let index = if_nametoindex(name)
+        var query = [CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_IFDATA, Int32(bitPattern: index), IFDATA_GENERAL]
+        let queryLength = UInt32(query.count)
+        var stats = ifmibdata()
+        var size = MemoryLayout<ifmibdata>.size
 
-    defer {
-        freeifaddrs(interfaces)
-    }
-
-    var maybeInterface = Optional(interfaces)
-
-    while let interface = maybeInterface {
-        let flags = Int32(interface.pointee.ifa_flags)
-        let isUp = (flags & IFF_UP) != 0
-        let isLoopback = (flags & IFF_LOOPBACK) != 0
-        let maybeAddress = interface.pointee.ifa_addr
-        let interfaceName = String(cString: interface.pointee.ifa_name)
-        let isActiveInterface = activeInterfaceNames.contains(interfaceName)
-
-        if isUp, !isLoopback, isActiveInterface, maybeAddress?.pointee.sa_family == UInt8(AF_LINK) {
-            let maybeData = interface.pointee.ifa_data?.assumingMemoryBound(to: if_data.self)
-            uploadBytes += UInt64(maybeData?.pointee.ifi_obytes ?? 0)
-            downloadBytes += UInt64(maybeData?.pointee.ifi_ibytes ?? 0)
+        guard index != 0, sysctl(&query, queryLength, &stats, &size, nil, 0) == 0,
+              size == MemoryLayout<ifmibdata>.size else {
+            return nil
         }
 
-        maybeInterface = interface.pointee.ifa_next
+        guard stats.ifmd_flags & UInt32(IFF_UP | IFF_LOOPBACK) == UInt32(IFF_UP) else {
+            continue
+        }
+
+        counters[name] = InterfaceCounters(
+            uploadBytes: stats.ifmd_data.ifi_obytes,
+            downloadBytes: stats.ifmd_data.ifi_ibytes
+        )
     }
 
-    return NetworkCounters(uploadBytes: uploadBytes, downloadBytes: downloadBytes)
+    return counters
 }
 
 private func getActiveNetworkInterfaceNames() -> Set<String> {
