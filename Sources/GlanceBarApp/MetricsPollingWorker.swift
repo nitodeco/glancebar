@@ -15,6 +15,7 @@ protocol MetricsReading: AnyObject {
     func readRamUsagePercent() -> Int?
     func readSsdUsagePercent() -> Int?
     func readNetworkThroughput(date: Date) -> NetworkThroughput?
+    func resetCpuBaseline()
     func resetNetworkBaseline()
 }
 
@@ -118,6 +119,10 @@ actor MetricsPollingWorker {
             clear(metricID: metricID)
             nextPollDateByMetricID.removeValue(forKey: metricID)
             consecutiveFailureCountByMetricID.removeValue(forKey: metricID)
+        }
+
+        if disabledMetricIDs.contains(cpuMetricID) {
+            metricsReader.resetCpuBaseline()
         }
 
         if disabledMetricIDs.contains(networkMetricID) {
