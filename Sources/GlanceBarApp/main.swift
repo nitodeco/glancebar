@@ -125,6 +125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateStatusItemSize() {
         let preferredSize = StatusMetricsView.preferredSize(configuration: configuration)
+        statusItem.button?.image = configuration.enabledMetricIDs.isEmpty
+            ? NSImage(systemSymbolName: "chart.bar", accessibilityDescription: "GlanceBar")
+            : nil
         statusItem.length = preferredSize.width
         metricsView.frame = NSRect(origin: .zero, size: preferredSize)
         adaptiveTextContrastSampler.reset()

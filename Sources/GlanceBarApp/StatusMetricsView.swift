@@ -42,9 +42,15 @@ class StatusMetricsView: NSView {
     }
 
     static func preferredSize(configuration: AppConfiguration) -> NSSize {
-        NSSize(width: max(1, getEnabledMetrics(configuration: configuration).reduce(CGFloat(0)) { width, metricConfiguration in
+        let metrics = getEnabledMetrics(configuration: configuration)
+
+        guard !metrics.isEmpty else {
+            return NSSize(width: 24, height: 24)
+        }
+
+        return NSSize(width: metrics.reduce(CGFloat(0)) { width, metricConfiguration in
             width + getMetricWidth(metricID: metricConfiguration.id) + metricColumnSpacing
-        }), height: 24)
+        }, height: 24)
     }
 
     var configuration = makeDefaultAppConfiguration() {
