@@ -48,6 +48,10 @@ actor MetricsPollingWorker {
     }
 
     func update(configuration: MetricsPollingConfiguration) async {
+        guard self.configuration != configuration else {
+            return
+        }
+
         apply(configuration: configuration, isInitialConfiguration: false)
         pollingTask?.cancel()
         startPollingTask()

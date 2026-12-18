@@ -214,3 +214,20 @@ private final class SnapshotRecorder {
     #expect(callCountAfterStop > 1)
     #expect(metricsReader.callCount(metricID: cpuMetricID) == callCountAfterStop)
 }
+
+@Test func identicalPollingSettingsDoNotRepublishSnapshots() async {
+    let worker = MetricsPollingWorker(metricsReader: MetricsReaderSpy())
+    let recorder = SnapshotRecorder()
+    let configuration = MetricsPollingConfiguration(
+        enabledMetricIDs: [],
+        pollingIntervalsByMetricID: [:],
+        isLowPowerModeAdjustmentActive: false
+    )
+    await worker.start(configuration: configuration) { snapshot in
+        recorder.append(snapshot)
+    }
+    await worker.update(configuration: configuration)
+    await worker.stop()
+
+    #expect(await recorder.snapshots.isEmpty)
+}
