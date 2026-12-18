@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import ImageIO
 
 private let adaptiveContrastMinimumSampleIntervalInSeconds: TimeInterval = 5
 private let adaptiveContrastMaxColorByte = 255.0
@@ -39,9 +40,17 @@ struct WallpaperColorCache {
         maybeSample = nil
     }
 
+    func cachedColor(for maybeKey: WallpaperColorCacheKey?) -> NSColor? {
+        guard let maybeKey, let maybeSample, maybeSample.key == maybeKey else {
+            return nil
+        }
+
+        return maybeSample.color
+    }
+
     mutating func color(for maybeKey: WallpaperColorCacheKey?, loadColor: () -> NSColor?) -> NSColor? {
-        if let maybeKey, let maybeSample, maybeSample.key == maybeKey {
-            return maybeSample.color
+        if let color = cachedColor(for: maybeKey) {
+            return color
         }
 
         maybeSample = nil
@@ -57,6 +66,9 @@ struct WallpaperColorCache {
 
 @MainActor
 final class AdaptiveTextContrastSampler: NSObject {
+    var onWallpaperSample: (() -> Void)?
+    private let decoder = WallpaperDecoder()
+    private var pendingSample: Task<Void, Never>?
     private var lastSampleDate = Date.distantPast
     private var cachedBackgroundColor: NSColor?
     private var wallpaperColorCache = WallpaperColorCache()
@@ -80,6 +92,7 @@ final class AdaptiveTextContrastSampler: NSObject {
     }
 
     func reset() {
+        pendingSample?.cancel()
         lastSampleDate = .distantPast
         cachedBackgroundColor = nil
         wallpaperColorCache.reset()
@@ -94,14 +107,11 @@ final class AdaptiveTextContrastSampler: NSObject {
     private func sampleBackgroundColorInPool(statusButton: NSStatusBarButton?, force: Bool) -> NSColor? {
         let now = Date()
 
-        if force {
-            wallpaperColorCache.reset()
-        }
-
         if !force, now.timeIntervalSince(lastSampleDate) < adaptiveContrastMinimumSampleIntervalInSeconds {
             return cachedBackgroundColor
         }
 
+        pendingSample?.cancel()
         lastSampleDate = now
 
         guard let statusButton, let window = statusButton.window, let screen = window.screen else {
@@ -214,14 +224,75 @@ final class AdaptiveTextContrastSampler: NSObject {
             appearanceName: statusButton.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])?.rawValue
         )
 
-        return wallpaperColorCache.color(for: maybeCacheKey) {
-            getWallpaperColorFromImage(url: wallpaperURL, statusItemRect: statusItemRect, screenFrame: screen.frame)
+        if let color = wallpaperColorCache.cachedColor(for: maybeCacheKey) {
+            return color
+        }
+
+        let frame = screen.frame
+        pendingSample = Task { [weak self, decoder] in
+            guard let pixel = await decoder.sample(url: wallpaperURL, statusItemRect: statusItemRect, screenFrame: frame),
+                  !Task.isCancelled, let self else {
+                return
+            }
+
+            lastSampleDate = Date()
+            cachedBackgroundColor = wallpaperColorCache.color(for: maybeCacheKey) {
+                NSColor(srgbRed: pixel.red, green: pixel.green, blue: pixel.blue, alpha: 1)
+            }
+            onWallpaperSample?()
+        }
+
+        return nil
+    }
+
+    private func getAverageColor(images: [CGImage]) -> NSColor? {
+        let pixels = images.compactMap { image in
+            getAveragePixel(image: image)
+        }
+
+        guard !pixels.isEmpty else {
+            return nil
+        }
+
+        let colorTotals = pixels.reduce((red: 0.0, green: 0.0, blue: 0.0)) { colorTotals, pixel in
+            (
+                red: colorTotals.red + pixel.red,
+                green: colorTotals.green + pixel.green,
+                blue: colorTotals.blue + pixel.blue
+            )
+        }
+        let sampleCount = Double(pixels.count)
+
+        return NSColor(
+            srgbRed: colorTotals.red / sampleCount,
+            green: colorTotals.green / sampleCount,
+            blue: colorTotals.blue / sampleCount,
+            alpha: 1
+        )
+    }
+}
+
+actor WallpaperDecoder {
+    func sample(url: URL, statusItemRect: CGRect, screenFrame: CGRect) -> (red: Double, green: Double, blue: Double)? {
+        guard !Task.isCancelled else {
+            return nil
+        }
+
+        return autoreleasepool {
+            sampleThumbnail(url: url, statusItemRect: statusItemRect, screenFrame: screenFrame)
         }
     }
 
-    private func getWallpaperColorFromImage(url: URL, statusItemRect: CGRect, screenFrame: CGRect) -> NSColor? {
-        guard let wallpaperImage = NSImage(contentsOf: url),
-              let wallpaperCGImage = wallpaperImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    private func sampleThumbnail(url: URL, statusItemRect: CGRect, screenFrame: CGRect) -> (red: Double, green: Double, blue: Double)? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 512,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let wallpaperCGImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else {
             return nil
         }
@@ -262,69 +333,43 @@ final class AdaptiveTextContrastSampler: NSObject {
             return nil
         }
 
-        return getAverageColor(images: [wallpaperCrop])
+        return getAveragePixel(image: wallpaperCrop)
+    }
+}
+
+private func getAveragePixel(image: CGImage) -> (red: Double, green: Double, blue: Double)? {
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let hasSampledPixel = pixel.withUnsafeMutableBytes { pixelBytes in
+        guard let context = CGContext(
+            data: pixelBytes.baseAddress,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return false
+        }
+
+        context.interpolationQuality = .low
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+
+        return true
     }
 
-    private func getAverageColor(images: [CGImage]) -> NSColor? {
-        let pixels = images.compactMap { image in
-            getAveragePixel(image: image)
-        }
-
-        guard !pixels.isEmpty else {
-            return nil
-        }
-
-        let colorTotals = pixels.reduce((red: 0.0, green: 0.0, blue: 0.0)) { colorTotals, pixel in
-            (
-                red: colorTotals.red + pixel.red,
-                green: colorTotals.green + pixel.green,
-                blue: colorTotals.blue + pixel.blue
-            )
-        }
-        let sampleCount = Double(pixels.count)
-
-        return NSColor(
-            srgbRed: colorTotals.red / sampleCount,
-            green: colorTotals.green / sampleCount,
-            blue: colorTotals.blue / sampleCount,
-            alpha: 1
-        )
+    guard hasSampledPixel else {
+        return nil
     }
 
-    private func getAveragePixel(image: CGImage) -> (red: Double, green: Double, blue: Double)? {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let hasSampledPixel = pixel.withUnsafeMutableBytes { pixelBytes in
-            guard let context = CGContext(
-                data: pixelBytes.baseAddress,
-                width: 1,
-                height: 1,
-                bitsPerComponent: 8,
-                bytesPerRow: 4,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else {
-                return false
-            }
+    var pixelIterator = pixel.makeIterator()
 
-            context.interpolationQuality = .low
-            context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-
-            return true
-        }
-
-        guard hasSampledPixel else {
-            return nil
-        }
-
-        var pixelIterator = pixel.makeIterator()
-
-        return (
-            red: Double(pixelIterator.next() ?? 0) / adaptiveContrastMaxColorByte,
-            green: Double(pixelIterator.next() ?? 0) / adaptiveContrastMaxColorByte,
-            blue: Double(pixelIterator.next() ?? 0) / adaptiveContrastMaxColorByte
-        )
-    }
+    return (
+        red: Double(pixelIterator.next() ?? 0) / adaptiveContrastMaxColorByte,
+        green: Double(pixelIterator.next() ?? 0) / adaptiveContrastMaxColorByte,
+        blue: Double(pixelIterator.next() ?? 0) / adaptiveContrastMaxColorByte
+    )
 }
 
 func getWallpaperColorCacheKey(
