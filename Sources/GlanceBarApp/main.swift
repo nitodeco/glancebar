@@ -63,6 +63,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         metricsView.configuration = configuration
+        adaptiveTextContrastSampler.onWallpaperSample = { [weak self] in
+            self?.updateAdaptiveTextContrastIfNeeded()
+        }
         configureStatusButton()
         rebuildMenu()
         syncLaunchAtLogin()

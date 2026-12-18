@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import Testing
 @testable import GlanceBarApp
 
@@ -106,4 +107,33 @@ private func makeWallpaperCacheKey(
         maybeDisplayID: NSNumber(value: displayID),
         appearanceName: appearanceName
     )
+}
+
+@Test func thumbnailSamplesTheTopOfTheDisplayedWallpaper() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+    defer {
+        try? FileManager.default.removeItem(at: url)
+    }
+    let context = try #require(CGContext(
+        data: nil, width: 1024, height: 1024, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+    ))
+    context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 1024, height: 1024))
+    context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+    context.fill(CGRect(x: 0, y: 512, width: 1024, height: 512))
+    let image = try #require(context.makeImage())
+    let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, image, nil)
+    try #require(CGImageDestinationFinalize(destination))
+
+    let decoder = WallpaperDecoder()
+    let sample = await decoder.sample(
+        url: url,
+        statusItemRect: CGRect(x: 900, y: 576, width: 36, height: 24),
+        screenFrame: CGRect(x: 100, y: 0, width: 1000, height: 600)
+    )
+    let pixel = try #require(sample)
+    #expect(pixel.red > 0.9)
+    #expect(pixel.blue < 0.1)
 }
